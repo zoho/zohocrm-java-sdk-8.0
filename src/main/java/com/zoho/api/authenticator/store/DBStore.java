@@ -5,9 +5,12 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLIntegrityConstraintViolationException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.regex.Pattern;
 
 import com.zoho.api.authenticator.OAuthToken;
 import com.zoho.api.authenticator.Token;
@@ -25,6 +28,12 @@ public class DBStore implements TokenStore
 	private String connectionString;
 	private String tableName;
 
+	private static final Pattern TABLE_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9_]+$"); // No i18N
+
+	private static final int MAX_ID_ATTEMPTS = 5;
+
+	private static final List<String> SSL_MODES = Arrays.asList("DISABLED", "PREFERRED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"); // No i18N
+
 	/**
 	 * Creates a DBStore class instance with the specified parameters.
 	 * 
@@ -33,16 +42,30 @@ public class DBStore implements TokenStore
 	 * @param userName     A String containing the DataBase user name.
 	 * @param password     A String containing the DataBase password.
 	 * @param portNumber   A String containing the DataBase port number.
+	 * @param sslMode      A String containing the MySQL SSL mode (DISABLED, PREFERRED, REQUIRED, VERIFY_CA or VERIFY_IDENTITY).
 	 */
-	private DBStore(String host, String databaseName, String tableName, String userName, String password, String portNumber)
+	private DBStore(String host, String databaseName, String tableName, String userName, String password, String portNumber, String sslMode)
 	{
+		if (tableName == null || !TABLE_NAME_PATTERN.matcher(tableName).matches())
+		{
+			throw new IllegalArgumentException("Invalid table name. Only letters, digits and underscores are allowed."); // No i18N
+		}
+		if (sslMode == null || !SSL_MODES.contains(sslMode.toUpperCase()))
+		{
+			throw new IllegalArgumentException("Invalid SSL mode. Allowed values: " + SSL_MODES); // No i18N
+		}
+		sslMode = sslMode.toUpperCase();
 		this.host = host;
 		this.databaseName = databaseName;
 		this.tableName = tableName;
 		this.userName = userName;
 		this.password = password;
 		this.portNumber = portNumber;
-		this.connectionString = Constants.MYSQL_DRIVER + this.host + ":" + this.portNumber + "/" + this.databaseName + "?allowPublicKeyRetrieval=true&useSSL=false";
+		this.connectionString = Constants.MYSQL_DRIVER + this.host + ":" + this.portNumber + "/" + this.databaseName + "?sslMode=" + sslMode; // No i18N
+		if (sslMode.equals("DISABLED")) // Public key retrieval is only needed when TLS is explicitly turned off.
+		{
+			this.connectionString += "&allowPublicKeyRetrieval=true"; // No i18N
+		}
 	}
 
 	@Override
@@ -122,31 +145,32 @@ public class DBStore implements TokenStore
 		{
 			OAuthToken oauthToken = (OAuthToken) token;
 			StringBuilder query = new StringBuilder().append("update ").append(this.tableName).append(" set ");
+			List<String> values = new ArrayList<String>();
 			Object param = null;
 			if (oauthToken.getUserSignature() != null)
 			{
 				String name = oauthToken.getUserSignature().getName();
 				if (name != null && name.length() > 0)
 				{
-					query.append(setToken(oauthToken)).append(" where user_name = ?");
+					query.append(setToken(oauthToken, values)).append(" where user_name = ?");
 					param = name;
 				}
 			}
 			else if (oauthToken.getAccessToken() != null && oauthToken.getAccessToken().length() > 0 && areAllObjectsNull(oauthToken.getClientId(), oauthToken.getClientSecret()))
 			{
-				query.append(setToken(oauthToken)).append(" where access_token = ?");
+				query.append(setToken(oauthToken, values)).append(" where access_token = ?");
 				param = oauthToken.getAccessToken();
 			}
 			else if (((oauthToken.getRefreshToken() != null && oauthToken.getRefreshToken().length() > 0) || (oauthToken.getGrantToken() != null && oauthToken.getGrantToken().length() > 0)) && oauthToken.getClientId() != null && oauthToken.getClientSecret() != null)
 			{
 				if (oauthToken.getGrantToken() != null && oauthToken.getGrantToken().length() > 0)
 				{
-					query.append(setToken(oauthToken)).append(" where grant_token = ?");
+					query.append(setToken(oauthToken, values)).append(" where grant_token = ?");
 					param = oauthToken.getGrantToken();
 				}
 				else if (oauthToken.getRefreshToken() != null && oauthToken.getRefreshToken().length() > 0)
 				{
-					query.append(setToken(oauthToken)).append(" where refresh_token = ?");
+					query.append(setToken(oauthToken, values)).append(" where refresh_token = ?");
 					param = oauthToken.getRefreshToken();
 				}
 			}
@@ -157,7 +181,14 @@ public class DBStore implements TokenStore
 				int rowaffected = 0;
 				try (PreparedStatement statement = connection.prepareStatement(query.toString());) // No i18N
 				{
-					statement.setObject(1, param);
+					for (int i = 0; i < values.size(); i++)
+					{
+						statement.setString(i + 1, values.get(i));
+					}
+					if (param != null)
+					{
+						statement.setObject(values.size() + 1, param);
+					}
 					rowaffected = statement.executeUpdate();
 				}
 				if (rowaffected == 0)
@@ -169,24 +200,35 @@ public class DBStore implements TokenStore
 							throw new SDKException(Constants.TOKEN_STORE, Constants.GET_TOKEN_DB_ERROR1);
 						}
 					}
-					if (oauthToken.getId() == null)
+					boolean generatedId = oauthToken.getId() == null;
+					String insertQuery = "insert into " + this.tableName + "(id,user_name,client_id,client_secret,refresh_token,access_token,grant_token,expiry_time,redirect_url,api_domain) values(?,?,?,?,?,?,?,?,?,?)"; // No i18N
+					if (!generatedId)
 					{
-						String newId = String.valueOf(generateId());
-						oauthToken.setId(newId);
+						// Only a caller-supplied id may update an existing row; a generated id must never overwrite one.
+						insertQuery += " on duplicate key update user_name=values(user_name),client_id=values(client_id),client_secret=values(client_secret),refresh_token=values(refresh_token),access_token=values(access_token),grant_token=values(grant_token),expiry_time=values(expiry_time),redirect_url=values(redirect_url),api_domain=values(api_domain)"; // No i18N
 					}
-					try (PreparedStatement statement = connection.prepareStatement("insert into " + this.tableName + "(id,user_name,client_id,client_secret,refresh_token,access_token,grant_token,expiry_time,redirect_url,api_domain) values(?,?,?,?,?,?,?,?,?,?) on duplicate key update user_name=values(user_name),client_id=values(client_id),client_secret=values(client_secret),refresh_token=values(refresh_token),access_token=values(access_token),grant_token=values(grant_token),expiry_time=values(expiry_time),redirect_url=values(redirect_url),api_domain=values(api_domain);");) // No i18N
+					for (int attempt = 1;; attempt++)
 					{
-						statement.setString(1, oauthToken.getId());
-						statement.setString(2, oauthToken.getUserSignature() != null ? oauthToken.getUserSignature().getName() : null);
-						statement.setString(3, oauthToken.getClientId());
-						statement.setString(4, oauthToken.getClientSecret());
-						statement.setString(5, oauthToken.getRefreshToken());
-						statement.setString(6, oauthToken.getAccessToken());
-						statement.setString(7, oauthToken.getGrantToken());
-						statement.setString(8, oauthToken.getExpiresIn());
-						statement.setString(9, oauthToken.getRedirectURL());
-						statement.setString(10, oauthToken.getAPIDomain());
-						statement.executeUpdate();
+						// A generated id is applied to the token only after the insert succeeds, so a failed save cannot leave an id that belongs to another user's row.
+						String rowId = generatedId ? String.valueOf(generateId()) : oauthToken.getId();
+						try
+						{
+							insertToken(connection, insertQuery, rowId, oauthToken);
+						}
+						catch (SQLIntegrityConstraintViolationException ex)
+						{
+							// A concurrent save took the same generated id first. The plain insert refused to touch that row, so pick a fresh id and try again.
+							if (generatedId && attempt < MAX_ID_ATTEMPTS)
+							{
+								continue;
+							}
+							throw ex;
+						}
+						if (generatedId)
+						{
+							oauthToken.setId(rowId);
+						}
+						break;
 					}
 				}
 			}
@@ -194,6 +236,24 @@ public class DBStore implements TokenStore
 		catch (Exception ex)
 		{
 			throw new SDKException(Constants.TOKEN_STORE, Constants.SAVE_TOKEN_DB_ERROR, ex);
+		}
+	}
+
+	private void insertToken(Connection connection, String insertQuery, String rowId, OAuthToken oauthToken) throws SQLException
+	{
+		try (PreparedStatement statement = connection.prepareStatement(insertQuery);)
+		{
+			statement.setString(1, rowId);
+			statement.setString(2, oauthToken.getUserSignature() != null ? oauthToken.getUserSignature().getName() : null);
+			statement.setString(3, oauthToken.getClientId());
+			statement.setString(4, oauthToken.getClientSecret());
+			statement.setString(5, oauthToken.getRefreshToken());
+			statement.setString(6, oauthToken.getAccessToken());
+			statement.setString(7, oauthToken.getGrantToken());
+			statement.setString(8, oauthToken.getExpiresIn());
+			statement.setString(9, oauthToken.getRedirectURL());
+			statement.setString(10, oauthToken.getAPIDomain());
+			statement.executeUpdate();
 		}
 	}
 
@@ -361,7 +421,7 @@ public class DBStore implements TokenStore
 		}
 	}
 
-	private String setToken(OAuthToken oauthToken)
+	private String setToken(OAuthToken oauthToken, List<String> values)
 	{
 		ArrayList<String> query = new ArrayList<String>();
 		if (oauthToken.getUserSignature() != null)
@@ -369,47 +429,28 @@ public class DBStore implements TokenStore
 			String name = oauthToken.getUserSignature().getName();
 			if (name != null && name.length() > 0)
 			{
-				query.add(setTokenInfo(Constants.USER_NAME, name));
+				setTokenInfo(query, values, Constants.USER_NAME, name);
 			}
 		}
-		if (oauthToken.getClientId() != null)
-		{
-			query.add(setTokenInfo(Constants.CLIENT_ID, oauthToken.getClientId()));
-		}
-		if (oauthToken.getClientSecret() != null)
-		{
-			query.add(setTokenInfo(Constants.CLIENT_SECRET, oauthToken.getClientSecret()));
-		}
-		if (oauthToken.getRefreshToken() != null)
-		{
-			query.add(setTokenInfo(Constants.REFRESH_TOKEN, oauthToken.getRefreshToken()));
-		}
-		if (oauthToken.getAccessToken() != null)
-		{
-			query.add(setTokenInfo(Constants.ACCESS_TOKEN, oauthToken.getAccessToken()));
-		}
-		if (oauthToken.getGrantToken() != null)
-		{
-			query.add(setTokenInfo(Constants.GRANT_TOKEN, oauthToken.getGrantToken()));
-		}
-		if (oauthToken.getExpiresIn() != null)
-		{
-			query.add(setTokenInfo(Constants.EXPIRY_TIME, oauthToken.getExpiresIn()));
-		}
-		if (oauthToken.getRedirectURL() != null)
-		{
-			query.add(setTokenInfo(Constants.REDIRECT_URL, oauthToken.getRedirectURL()));
-		}
-		if (oauthToken.getAPIDomain() != null)
-		{
-			query.add(setTokenInfo(Constants.API_DOMAIN, oauthToken.getAPIDomain()));
-		}
+		setTokenInfo(query, values, Constants.CLIENT_ID, oauthToken.getClientId());
+		setTokenInfo(query, values, Constants.CLIENT_SECRET, oauthToken.getClientSecret());
+		setTokenInfo(query, values, Constants.REFRESH_TOKEN, oauthToken.getRefreshToken());
+		setTokenInfo(query, values, Constants.ACCESS_TOKEN, oauthToken.getAccessToken());
+		setTokenInfo(query, values, Constants.GRANT_TOKEN, oauthToken.getGrantToken());
+		setTokenInfo(query, values, Constants.EXPIRY_TIME, oauthToken.getExpiresIn());
+		setTokenInfo(query, values, Constants.REDIRECT_URL, oauthToken.getRedirectURL());
+		setTokenInfo(query, values, Constants.API_DOMAIN, oauthToken.getAPIDomain());
 		return String.join(",", query);
 	}
 
-	private String setTokenInfo(String key, String value)
+	// Column names come from constants; the value is always bound as a parameter.
+	private void setTokenInfo(List<String> query, List<String> values, String key, String value)
 	{
-		return new StringBuilder().append(key).append("='").append(value).append("'").toString();
+		if (value != null)
+		{
+			query.add(key + "=?");
+			values.add(value);
+		}
 	}
 
 	private int generateId() throws SDKException
@@ -422,7 +463,7 @@ public class DBStore implements TokenStore
 			{
 				try (Statement statement = connection.createStatement();)
 				{
-					String query = "select coalesce(max(`id`), 0) as id from " + this.tableName + ";"; // No i18N
+					String query = "select coalesce(max(cast(`id` as unsigned)), 0) as id from " + this.tableName + ";"; // No i18N
 					try (ResultSet result = statement.executeQuery(query);)
 					{
 						if (result.next() == false)
@@ -469,6 +510,7 @@ public class DBStore implements TokenStore
 		private String host = Constants.MYSQL_HOST;
 		private String databaseName = Constants.MYSQL_DATABASE_NAME;
 		private String tableName = Constants.MYSQL_TABLE_NAME;
+		private String sslMode = "REQUIRED"; // No i18N
 
 		public Builder userName(String userName)
 		{
@@ -506,9 +548,21 @@ public class DBStore implements TokenStore
 			return this;
 		}
 
+		/**
+		 * Sets the MySQL SSL mode. Default is REQUIRED.
+		 * 
+		 * @param sslMode One of DISABLED, PREFERRED, REQUIRED, VERIFY_CA or VERIFY_IDENTITY.
+		 * @return The Builder instance.
+		 */
+		public Builder sslMode(String sslMode)
+		{
+			this.sslMode = sslMode;
+			return this;
+		}
+
 		public DBStore build()
 		{
-			return new DBStore(this.host, this.databaseName, this.tableName, this.userName, this.password, this.portNumber);
+			return new DBStore(this.host, this.databaseName, this.tableName, this.userName, this.password, this.portNumber, this.sslMode);
 		}
 	}
 }

@@ -33,6 +33,15 @@ License
     limitations under the License.
 
 ## Latest Version
+- [7.0.0](/versions/7.0.0/README.md)
+    - Fixed an SQL injection issue in `DBStore` token updates. Token values are now passed as query parameters.
+    - `DBStore` connections now use SSL by default (`REQUIRED` mode). If your MySQL server does not support SSL, connections will fail unless you set `.sslMode("DISABLED")`.
+    - Added the `sslMode` method to `DBStore.Builder`. Allowed values are `DISABLED`, `PREFERRED`, `REQUIRED`, `VERIFY_CA` and `VERIFY_IDENTITY`; any other value throws `IllegalArgumentException`.
+    - `DBStore` table names may now contain only letters, digits and underscores. Other names throw `IllegalArgumentException`.
+    - Fixed an issue where saving a new token in `DBStore` could overwrite an existing one once token IDs reached 10.
+    - `DBStore` now retries with a new ID, up to 5 attempts in total, when concurrent saves generate the same token ID.
+    - Fixed an issue in `FileStore` where concurrent saves could overwrite each other's tokens. The token file is now locked during reads and writes, across threads and processes.
+
 - [6.0.0](/versions/6.0.0/README.md)
     - Fixed a security issue where API requests did not verify that the server's SSL certificate matched the host name. Requests with a mismatched certificate now fail.
 
@@ -95,10 +104,10 @@ For older versions, please [refer](https://github.com/zoho/zohocrm-java-sdk-8.0/
 ## Including the SDK in your project
 You can include the SDK to your project using:
 - Maven
-- [Gradle](/versions/6.0.0/README.md#including-the-sdk-in-your-project)
-- [Download SDK jar](https://maven.zohodl.com/com/zoho/crm/zohocrm-java-sdk-8-0/6.0.0/zohocrm-java-sdk-8-0-6.0.0.jar)
+- [Gradle](/versions/7.0.0/README.md#including-the-sdk-in-your-project)
+- [Download SDK jar](https://maven.zohodl.com/com/zoho/crm/zohocrm-java-sdk-8-0/7.0.0/zohocrm-java-sdk-8-0-7.0.0.jar)
 
-For including the latest [version](https://github.com/zoho/zohocrm-java-sdk-8.0/releases/tag/6.0.0) using Maven, include the following in your **pom.xml** file, which will get created once your **Java** project is created using Maven.
+For including the latest [version](https://github.com/zoho/zohocrm-java-sdk-8.0/releases/tag/7.0.0) using Maven, include the following in your **pom.xml** file, which will get created once your **Java** project is created using Maven.
 
     ```xml
     <repositories>
@@ -111,7 +120,7 @@ For including the latest [version](https://github.com/zoho/zohocrm-java-sdk-8.0/
         <dependency>
             <groupId>com.zoho.crm</groupId>
             <artifactId>zohocrm-java-sdk-8-0</artifactId>
-            <version>6.0.0</version>
+            <version>7.0.0</version>
         </dependency>
     </dependencies>
     ```
@@ -131,4 +140,4 @@ For example, if you generate the tokens for your Sandbox environment in the CN d
 
 ---
 
-For more details, kindly refer [here](/versions/6.0.0/README.md).
+For more details, kindly refer [here](/versions/7.0.0/README.md).

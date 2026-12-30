@@ -70,7 +70,7 @@ public class Constants
 	public static final String LOG_FILE_NAME = "sdk_logs.log";
 	public static final String TOKEN_FILE = "sdk_tokens.txt";
 	public static final String ZOHO_SDK = "X-ZOHO-SDK";
-	public static final String SDK_VERSION = "6.0.0";
+	public static final String SDK_VERSION = "7.0.0";
 	public static final String TOKEN_STORE = "TOKEN_STORE";
 	public static final String FIELD_DETAILS_DIRECTORY = "resources";
 	public static final String INVALID_CLIENT_ERROR = "INVALID CLIENT ERROR";
